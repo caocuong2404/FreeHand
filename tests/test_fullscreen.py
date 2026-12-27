@@ -68,6 +68,7 @@ def test_shortcuts_can_be_paged_in_a_small_terminal(tmp_path, isolated_home):
         # A full redraw makes text contiguous in the PTY stream instead of cursor-positioned patches.
         term.send("?\x0c")
         term.wait_for("1/4 · ↑↓ more · esc close")
+        assert re.search(r"ctrl\+x ctrl\+s +send now", term.text)
         term.send("\x1b[6~\x0c")
         term.wait_for("2/4")
         term.send("\x1b[B\x0c")

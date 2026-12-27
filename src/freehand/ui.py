@@ -1519,7 +1519,7 @@ class Interactive:
             elif n == len(self.queued) - 1 and len(take) <= room:
                 note += take
             out += [("class:rule", "\n" + PIPE + "  "), ("class:accent", "↳ "),
-                    ("class:dim", tui.fit(first, max(width - 8 - len(note), 12)) + note)]
+                    ("class:dim", tui.fit(first, max(width - 8 - len(note), 1)) + note)]
         return out
 
     @property
@@ -1588,8 +1588,9 @@ class Interactive:
             if not self.queued:
                 self.flash("Nothing to send")
                 return False
+            # The worker must not pick up the next message before this turn's cancel has landed.
             self.send_now_requested = True
-        self.interrupt()
+            self.interrupt()
         return not draft_returned
 
     def _wait_snapshot(self) -> None:
@@ -2051,41 +2052,20 @@ class Interactive:
                 while message:
                     sent = self.send(message, attached)
                     attached = []
-                    if sent:
-                        with self.queue_lock:
-                            send_now_finished = self.send_now_requested
-                            self.send_now_requested = False
-                            leftovers = self.agent.take_inbox()   # sent after the model's last step: the next message
-                            if not leftovers:
-                                finished = True
-                                finish()
-                                return
-                            self.queued.clear()
-                        if send_now_finished:
-                            self.agent.reset_cancel()             # the turn already ended: the late cancel is spent
-                        message = "\n\n".join(leftovers) if leftovers else None
-                        if message:
-                            self.renderer.user(message)
-                        continue
                     with self.queue_lock:
-                        send_now = self.send_now_requested
-                        if send_now:
-                            pending = self.agent.take_inbox()
-                            queued = list(self.queued)
-                            self.queued.clear()
-                            self.send_now_requested = False
-                            typed = []
-                            for expanded in pending:
-                                index = next((i for i, typed_text in enumerate(queued)
-                                              if self.sent_as.get(typed_text, typed_text) == expanded), None)
-                                typed.append(queued.pop(index) if index is not None else expanded)
-                            self.sent_as.clear()
-                            message = "\n\n".join(pending) if pending else None
-                            shown = "\n\n".join(typed)
-                    if not send_now:
-                        break
-                    if message:
-                        self.renderer.user(shown)
+                        if not sent and not self.send_now_requested:
+                            break
+                        if self.send_now_requested:
+                            # The turn may have ended naturally just before the shortcut was pressed.
+                            self.agent.reset_cancel()
+                            self.stopping = self.send_now_requested = False
+                        pending, typed = self._take_pending()
+                        if not pending:
+                            finished = True
+                            finish()
+                            return
+                    message = "\n\n".join(pending)
+                    self.renderer.user(message if sent else "\n\n".join(typed))
             finally:
                 if not finished:
                     with self.queue_lock:
@@ -2095,17 +2075,22 @@ class Interactive:
         self.worker = threading.Thread(target=work, name="freehand-turn", daemon=True)
         self.worker.start()
 
+    def _take_pending(self) -> tuple[list[str], list[str]]:
+        """Under queue_lock, match the remaining inbox to the original drafts before @ expansion."""
+        pending = self.agent.take_inbox()
+        queued = list(self.queued)
+        self.queued.clear()
+        restored = []
+        for message in pending:
+            index = next((i for i, text in enumerate(queued) if self.sent_as.get(text, text) == message), None)
+            restored.append(queued.pop(index) if index is not None else message)
+        self.sent_as.clear()
+        return pending, restored
+
     def return_pending(self) -> None:
         """A failed or stopped turn must leave no invisible messages for the next request."""
         with self.queue_lock:
-            pending = self.agent.take_inbox()
-            queued = list(self.queued)
-            self.queued.clear()
-            restored = []
-            for message in pending:
-                index = next((i for i, text in enumerate(queued) if self.sent_as.get(text, text) == message), None)
-                restored.append(queued.pop(index) if index is not None else message)
-            self.sent_as.clear()
+            _, restored = self._take_pending()
             if restored:
                 self.renderer.info(Text("Not sent: " + " / ".join(t.splitlines()[0][:60] for t in restored)
                                         + " · back in the input", style="dim"))
@@ -2201,10 +2186,6 @@ class Interactive:
             self._said = ""
             self.wait_stage(cut=True)
             self.renderer.interrupted()
-            with self.queue_lock:
-                send_now = self.send_now_requested
-            if not send_now:
-                self.return_pending()
             return False
         except SessionBusy as exc:
             ready.wait()

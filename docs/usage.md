@@ -64,7 +64,7 @@ input and a footer with the model, context use and cost.
 | Key | What it does |
 |---|---|
 | Enter | send; while the model works, the message is delivered at its next step |
-| Ctrl-X Ctrl-S (or Enter on empty input) | with messages waiting, stop the turn and send them plus the draft now |
+| Ctrl-X Ctrl-S | while the model works, stop the turn and send waiting messages and the current draft now |
 | ↑, ↓ | go through what you sent; past the newest, back to what you were typing |
 | ↑ on an empty input, while the model works | take back the last queued message before the model reads it |
 | F2 | answer a pending question without losing your draft; ↑/↓ select or type, Enter confirms, F3 skips, Esc returns |

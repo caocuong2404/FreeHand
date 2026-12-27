@@ -230,6 +230,8 @@ def test_the_activity_line_names_the_running_command_and_times_it(tmp_path, monk
     medium.queued = ["also look at the docs"]
     medium_line = plain(medium.activity()).split("\n")[-1]
     assert "↑ takes it back" in medium_line and "ctrl-x ctrl-s" not in medium_line
+    medium.c.width = 32
+    assert get_cwidth(plain(medium.activity()).split("\n")[-1]) <= 32
     app.renderer.tool = ("bash", {"command": "python3 " + "x" * 200})
     assert all(get_cwidth(line) <= 60 for line in plain(app.activity()).split("\n"))
     app.renderer.tool, app.renderer.title, app.queued = None, "Clarifying the task", []
@@ -284,7 +286,7 @@ def test_the_footer_gives_up_the_least_important_first_as_the_terminal_narrows()
 
 def test_the_command_menu_and_the_shortcuts_fit_a_narrow_terminal():
     from prompt_toolkit.document import Document
-    for columns in (60, 80, 120):
+    for columns in (32, 40, 60, 80, 120):
         area = input_area(columns, ("m", None, ""), commands=ui.COMMANDS)
         area.buffer.set_document(Document("/", 1))
         menu = plain(area._menu()).split("\n")
@@ -294,7 +296,8 @@ def test_the_command_menu_and_the_shortcuts_fit_a_narrow_terminal():
         assert len({line.index(" ", 4) for line in menu[:-1]}) > 0
         keys = plain(area._help()).split("\n")
         assert all(get_cwidth(line) <= columns for line in keys)
-        assert len(keys) == {60: 19, 80: 10, 120: 7}[columns]                         # one column, then two, then three
+        assert len(keys) == {32: 19, 40: 19, 60: 10, 80: 10, 120: 7}[columns]
+        assert any("ctrl+x ctrl+s" in line and "send now" in line for line in keys)
         assert sum(line.count(key) for line in keys for key, _ in tui.SHORTCUTS[:3]) >= 3
     selected = [st for st, t in area._menu() if t.startswith("/diff")]
     assert selected == ["class:suggest.selected"]

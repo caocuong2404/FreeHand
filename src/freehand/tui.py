@@ -1187,8 +1187,6 @@ class InputArea:
             if self.buffer.document.text_before_cursor.endswith("\\"):   # a backslash before the cursor: a new line
                 self.buffer.delete_before_cursor(1)
                 self.buffer.insert_text("\n")
-            elif not self.buffer.text and self.host.busy and bool(getattr(self.host, "queued", None)):
-                self.host.send_now("")
             else:
                 self._submit()
 
@@ -1426,7 +1424,9 @@ class InputArea:
 
         def placeholder() -> Fragments:
             if self.host.busy:
-                return [("class:placeholder", "Write to the model · ctrl-x ctrl-s sends now")]
+                hint = "ctrl-x ctrl-s sends now"
+                full = "Write to the model · " + hint
+                return [("class:placeholder", full if get_cwidth(full) + 2 < self._width() else hint)]
             return [("class:placeholder", "Ask anything · / commands · @ files")]
 
         control = BufferControl(buffer=self.buffer, input_processors=[ConditionalProcessor(
@@ -1496,9 +1496,10 @@ class InputArea:
     def _help(self) -> Fragments:
         """The shortcuts in as many columns as fit, each key in its own column so the eye can run down them."""
         width = self._width()
-        key_w = max(get_cwidth(k) for k, _ in SHORTCUTS) + 1
-        what_w = max(get_cwidth(w) for _, w in SHORTCUTS) + 1
-        cols = max(1, min(3, (width - 1) // (2 + key_w + what_w)))
+        # A two-key sequence can use the space beside its short description without widening every column.
+        key_w = max(get_cwidth(k) for k, _ in SHORTCUTS if " " not in k) + 1
+        cell_w = max(max(key_w, get_cwidth(k) + 1) + get_cwidth(w) for k, w in SHORTCUTS) + 1
+        cols = max(1, min(3, (width - 1) // (2 + cell_w)))
         rows = -(-len(SHORTCUTS) // cols)
         lines: list[Fragments] = []
         for r in range(rows):                                   # filled down the columns: related keys stay together
@@ -1507,8 +1508,9 @@ class InputArea:
                 i = c * rows + r
                 if i < len(SHORTCUTS):
                     key, what = SHORTCUTS[i]
-                    line += [("class:key", "  " + pad(key, key_w)), ("class:dim", pad(what, what_w))]
-            lines.append(line)
+                    label = pad(key + " ", key_w)
+                    line += [("class:key", "  " + label), ("class:dim", pad(what, cell_w - get_cwidth(label)))]
+            lines.append(_clip_fragments(line, width) if width < 2 + cell_w else line)
         available = max(2, _rows(self.app) - 5 - (2 if self.host.busy else 0))
         paged = len(lines) > available
         count = available - 1 if paged else available

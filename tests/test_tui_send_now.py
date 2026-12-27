@@ -62,7 +62,7 @@ def test_ctrl_x_ctrl_s_sends_the_draft_now(tmp_path):
         srv.close()
 
 
-def test_enter_on_an_empty_input_sends_a_waiting_message_now(tmp_path):
+def test_enter_on_an_empty_input_leaves_the_message_waiting_until_the_shortcut(tmp_path):
     srv = FakeResponses([[call("bash", 1, command="echo $$ > pid; sleep 30")], [say("Now.")]])
     try:
         session.save_setting("api_base", srv.url)
@@ -70,7 +70,11 @@ def test_enter_on_an_empty_input_sends_a_waiting_message_now(tmp_path):
         long_job(drv, tmp_path)
         drv.send("answer now\r")
         wait_until(lambda: drv.app.queued == ["answer now"], what="the message to queue")
-        drv.send("\r")
+        drv.send("\rx")  # The next character confirms Enter has been processed.
+        wait_until(lambda: drv.app.prompt.buffer.text == "x", what="the next draft")
+        assert drv.app.queued == ["answer now"] and drv.app.busy and not drv.app.stopping
+        assert len(srv.requests) == 1 and "Interrupted" not in drv.out
+        drv.send("\x7f\x18\x13")
         assert_sent_now(drv, srv, "answer now")
         drv.quit()
     finally:
@@ -120,8 +124,11 @@ def test_a_send_now_cancel_landing_after_a_finished_turn_does_not_kill_the_follo
         drv = Driver(session.create(tmp_path, interactive=True), tmp_path)
         app = drv.app
         original_send = app.send
+        followup_stopping = []
 
         def cancel_after_first_send(text, images=None):
+            if text == "answer now":
+                followup_stopping.append(app.stopping)
             sent = original_send(text, images)
             if text == "write first" and sent:
                 app.send_now("")
@@ -137,6 +144,7 @@ def test_a_send_now_cancel_landing_after_a_finished_turn_does_not_kill_the_follo
         assert "Interrupted" not in drv.out and "Now." in drv.out
         assert not app.send_now_requested
         drv.quit()
+        assert followup_stopping == [False]
     finally:
         srv.close()
 
