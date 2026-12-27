@@ -1572,22 +1572,20 @@ class Interactive:
         Returns whether the draft was taken and can leave the input."""
         if not self.busy:
             return False
-        draft_returned = False
+        submitted = draft_returned = False
         if draft.strip():
-            with self.queue_lock:
-                queued_before = len(self.queued)
             prefill_before = self.prefill
-            self.handle(draft)
-            with self.queue_lock:
-                queued_draft = len(self.queued) > queued_before
-            if not queued_draft and self.prefill != prefill_before:
+            submitted = self.handle(draft) == "submitted"
+            if not submitted and self.prefill != prefill_before:
                 # Busy Enter gives an image or a mistyped command back; here it never left the input.
                 self.prefill = prefill_before
                 draft_returned = True
         with self.queue_lock:
             if not self.queued:
-                self.flash("Nothing to send")
-                return False
+                # The draft may have started a new turn or already been taken by the worker.
+                if not submitted and self.busy:
+                    self.flash("Nothing to send")
+                return submitted
             # The worker must not pick up the next message before this turn's cancel has landed.
             self.send_now_requested = True
             self.interrupt()
@@ -1956,12 +1954,12 @@ class Interactive:
                 self.queued.append(text)
                 self.sent_as[text] = model_text
                 self.agent.queue_message(model_text)
-                return None
+                return "submitted"
         self.renderer.user(stripped, labels)
         for note in problems:
             self.renderer.info(Text(note, style="warn"))
         self.start_turn(model_text, images)
-        return None
+        return "submitted"
 
     def shell(self, text: str) -> None:
         """`!command` runs in your shell and the model gets the output with your next message; `!!command` only runs."""

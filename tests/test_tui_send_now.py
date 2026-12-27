@@ -149,10 +149,50 @@ def test_a_send_now_cancel_landing_after_a_finished_turn_does_not_kill_the_follo
         srv.close()
 
 
+def interactive(tmp_path):
+    return ui.Interactive(session.create(tmp_path, interactive=True), tmp_path, pt_output=DummyOutput(),
+                          console=Console(file=io.StringIO(), width=100))
+
+
 def test_send_now_when_idle_or_with_nothing_waiting_returns_false(tmp_path):
-    app = ui.Interactive(session.create(tmp_path, interactive=True), tmp_path, pt_output=DummyOutput(),
-                         console=Console(file=io.StringIO(), width=100))
+    app = interactive(tmp_path)
     assert app.send_now("hi") is False
     assert not app.busy and app.worker is None
     app.busy = True
     assert app.send_now("") is False
+
+
+def test_send_now_clears_a_draft_that_starts_a_new_turn_during_submission(tmp_path):
+    app = interactive(tmp_path)
+    app.busy = True
+    flashes, started = [], []
+    app.flash = flashes.append
+    app.start_turn = lambda text, images: started.append(text)
+    compose = app.compose
+
+    def finish_during_compose(text):
+        app.busy = False
+        return compose(text)
+
+    app.compose = finish_during_compose
+    taken = app.send_now("draft now")
+    assert started == ["draft now"]
+    assert taken and not flashes
+
+
+def test_send_now_clears_a_draft_already_taken_by_the_worker(tmp_path):
+    app = interactive(tmp_path)
+    app.busy = True
+    flashes = []
+    app.flash = flashes.append
+    handle = app.handle
+
+    def take_before_return(text):
+        result = handle(text)
+        with app.queue_lock:
+            assert app._take_pending()[0] == [text]
+        return result
+
+    app.handle = take_before_return
+    assert app.send_now("draft now") is True
+    assert not flashes and not app.stopping
