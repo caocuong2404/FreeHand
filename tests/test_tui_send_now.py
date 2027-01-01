@@ -100,6 +100,29 @@ def test_plain_esc_still_returns_a_queued_message_without_sending_it(tmp_path):
         srv.close()
 
 
+def test_esc_overrules_a_send_now_that_has_not_stopped_the_turn_yet(tmp_path, monkeypatch):
+    srv = FakeResponses([[call("bash", 1, command="echo $$ > pid; sleep 30")]])
+    try:
+        session.save_setting("api_base", srv.url)
+        drv = Driver(session.create(tmp_path, interactive=True), tmp_path)
+        buffer = drv.app.prompt.buffer
+        long_job(drv, tmp_path)
+        drv.send("answer now\r")
+        wait_until(lambda: drv.app.queued == ["answer now"], what="the message to queue")
+        with monkeypatch.context() as patch:
+            patch.setattr(drv.app.agent, "cancel", lambda: None)          # the command is slow to die
+            drv.send("\x18\x13")
+            wait_until(lambda: drv.app.send_now_requested, what="the send-now")
+        drv.send("\x1b")
+        drv.wait_idle()
+        wait_until(lambda: buffer.text == "answer now", what="the message to come back")
+        assert "Not sent" in drv.out and len(srv.requests) == 1
+        buffer.reset()
+        drv.quit()
+    finally:
+        srv.close()
+
+
 def test_ctrl_x_ctrl_s_sends_a_message_now_during_a_streamed_reply(tmp_path):
     long_reply = "a long streaming reply " * 30
     srv = FakeResponses([[say(long_reply)], [say("Now.")]], stream_delay=0.1)

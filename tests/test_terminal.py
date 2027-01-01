@@ -13,9 +13,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from prompt_toolkit.data_structures import Size
+from prompt_toolkit.data_structures import Point, Size
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.output.plain_text import PlainTextOutput
 from prompt_toolkit.utils import get_cwidth
@@ -78,14 +79,54 @@ def contrast(a: str, b: str) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
+def test_a_link_in_a_reply_has_the_browsers_link_colour_and_not_the_accent(monkeypatch):
+    monkeypatch.setenv("COLORTERM", "truecolor")
+    monkeypatch.delenv("PROMPT_TOOLKIT_COLOR_DEPTH", raising=False), monkeypatch.delenv("NO_COLOR", raising=False)
+    for p in style.PALETTES.values():
+        link = style.rich_theme(p).styles["markdown.link"]
+        assert link.color.triplet.hex == p["link"].lower() != p["accent"].lower() and link.underline
+    web = (Path(style.__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
+    assert f"--link: {LIGHT['link'].lower()};" in web and f"--link: {DARK['link'].lower()};" in web
+
+
+def test_the_palette_is_drawn_as_it_is_where_the_terminal_draws_every_colour(monkeypatch):
+    from prompt_toolkit.output import ColorDepth
+    monkeypatch.delenv("PROMPT_TOOLKIT_COLOR_DEPTH", raising=False), monkeypatch.delenv("NO_COLOR", raising=False)
+
+    def screen() -> ColorDepth:
+        return input_area(80, []).app.color_depth
+
+    monkeypatch.delenv("COLORTERM", raising=False)                # not said: what the output takes itself, as before
+    assert style.colour_depth() is None and not style.true_colour()
+    assert screen() == input_area(80, []).app.output.get_default_color_depth() != ColorDepth.TRUE_COLOR
+    for said in ("truecolor", "24bit"):
+        monkeypatch.setenv("COLORTERM", said)
+        assert style.colour_depth() == screen() == ColorDepth.TRUE_COLOR and style.true_colour()
+    monkeypatch.setenv("PROMPT_TOOLKIT_COLOR_DEPTH", "DEPTH_8_BIT")                     # what a person set wins
+    assert style.colour_depth() == screen() == ColorDepth.DEPTH_8_BIT and not style.true_colour()
+    monkeypatch.delenv("PROMPT_TOOLKIT_COLOR_DEPTH"), monkeypatch.setenv("NO_COLOR", "1")
+    assert style.colour_depth() == ColorDepth.DEPTH_1_BIT and not style.true_colour()
+
+
+def test_a_link_among_256_colours_is_one_of_them_and_not_the_darker_neighbour(monkeypatch):
+    monkeypatch.delenv("COLORTERM", raising=False), monkeypatch.delenv("PROMPT_TOOLKIT_COLOR_DEPTH", raising=False)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    steps = {"00", "5f", "87", "af", "d7", "ff"}                  # the colour cube of the 256: drawn exactly as named
+    for p in style.PALETTES.values():
+        link = style.rich_theme(p).styles["markdown.link"].color.triplet.hex
+        assert link == p["link256"].lower() != p["link"].lower() and {link[1:3], link[3:5], link[5:7]} <= steps
+    assert DARK["link256"] == "#00AFD7"        # #0096AF would be drawn as #0087AF, a fifth darker than the browser's
+
+
 # ---- the logo's colours ------------------------------------------------------------------------------------------ #
 def test_both_palettes_follow_the_logo_and_every_colour_can_be_read():
     assert meter.spectrum(DARK) == "#FFC42E #FF8A2A #FF4A4A #FF4D8D #D43DD0 #7A4DFF #3A78FF #22C3F3".split()
     assert DARK["accent"] == "#A48BFF" and LIGHT["accent"] == "#6B3FF2"         # what a person acts on is violet
     assert DARK["shell"] == "#FF4D8D" and LIGHT["shell"] == "#D92A5E"           # the shell's $ is pink
+    assert DARK["link"] == "#0096AF" and LIGHT["link"] == "#007387"             # a link is the browser's teal
     assert set(DARK) == set(LIGHT)
     for name, p in style.PALETTES.items():
-        for role in ("text", "dim", "accent", "ok", "err", "warn", "code", "shell", "str", "num"):
+        for role in ("text", "dim", "accent", "link", "link256", "ok", "err", "warn", "code", "shell", "str", "num"):
             assert contrast(p[role], GROUND[name]) >= 4.0, (name, role)
             assert contrast(p[role], p["band"]) >= 3.5, (name, role, "on the band")
         assert contrast(p["add"], p["add_bg"]) >= 4.0 and contrast(p["del"], p["del_bg"]) >= 4.0
@@ -211,6 +252,69 @@ def test_code_blocks_use_the_palette_on_a_dark_and_on_a_light_terminal():
         assert "48;2" not in out                                                      # on the terminal's own ground
 
 
+def test_an_answer_sent_while_the_model_works_waits_as_what_was_said(tmp_path):
+    app = ui.Interactive(session.create(tmp_path, interactive=True), tmp_path, pt_output=DummyOutput(),
+                         console=Console(file=io.StringIO(), width=80))
+    app.turn_t0 = time.time() - 5
+    app.renderer.asked["0123456789ab"] = ["Export format?", "File name?"]
+    app.queued = ["Reply to 0123456789ab:\nExport format?\nCSV\nFile name?\nreport.csv"]
+    waiting = [line.rstrip() for line in plain(app.activity()).split("\n")[-2:]]
+    assert waiting == [" › CSV · report.csv",
+                       "   ⎿ Waiting for the next step · ctrl-x ctrl-s sends now · ↑ takes it back"]  # not the form sent
+    app.queued = ["Reply to 0123456789ab:\nSkipped."]
+    assert plain(app.activity()).split("\n")[-2].rstrip() == " › Skipped"
+
+
+def test_waiting_messages_look_like_sent_ones_apart_from_the_running_command(tmp_path):
+    app = ui.Interactive(session.create(tmp_path, interactive=True), tmp_path, pt_output=DummyOutput(),
+                         console=Console(file=io.StringIO(), width=60))
+    app.turn_t0 = time.time() - 5
+    app.renderer.tool, app.renderer.phase_t0 = ("bash", {"command": "sleep 60"}), time.time() - 5
+    app.queued = ["第一条" * 30, "second\nwith more"]
+    lines = plain(app.activity()).split("\n")
+    assert lines[1].startswith(" │  $ sleep 60") and lines[2] == ""              # off the command's thread
+    assert lines[3].startswith(" › 第一条") and "…" in lines[3] and lines[4].rstrip() == " › second …"
+    assert lines[5] == "   ⎿ 2 messages wait for the next step"                   # the hints go first when narrow
+    assert get_cwidth(lines[3]) == get_cwidth(lines[4]) == 60                     # one even band
+    assert all("class:band" in s for s, t, *_ in app.activity() if "second" in t)
+    app.queued = [f"message {n}" for n in range(9)]
+    lines = [line.rstrip() for line in plain(app.activity()).split("\n")]
+    assert lines[3:8] == ["   +5 earlier", *(f" › message {n}" for n in range(5, 9))]
+
+
+def test_the_live_end_follows_a_short_conversation_and_stays_in_sight_of_a_long_one():
+    log = tui.ScreenLog()
+    live = [[("", " ┆")], [("", " ● Running…")], [("", " › waiting")]]
+    control = log.window(lambda: live).content
+
+    def drawn(height):
+        content = control.create_content(40, height)
+        return ["".join(t for _, t, *_ in content.get_line(i)) for i in range(content.line_count)]
+
+    log.write(" › hello\n ├─ Running 1 shell command…\n")
+    assert drawn(20) == [" › hello", " ├─ Running 1 shell command…", " ┆", " ● Running…", " › waiting"]
+    log.write("".join(f"line {n}\n" for n in range(50)))
+    assert drawn(6) == ["line 47", "line 48", "line 49", " ┆", " ● Running…", " › waiting"]
+    log.scroll(10)                                              # reading back: what the model does stays in sight
+    assert drawn(6)[0] == "line 37" and drawn(6)[-2:] == [" ● Running…", " › waiting"]
+    links: list[str] = []
+    copied: list[str] = []
+    log.on_link, log.on_copy = links.append, copied.append
+
+    def mouse(kind, x, y):
+        control.mouse_handler(MouseEvent(Point(x, y), kind, MouseButton.LEFT, frozenset()))
+
+    for y, text in ((4, []), (1, ["line 38"])):                 # a drag over the live rows takes no hidden line
+        mouse(MouseEventType.MOUSE_DOWN, 0, y)
+        mouse(MouseEventType.MOUSE_MOVE, 6, y)
+        mouse(MouseEventType.MOUSE_UP, 6, y)
+        assert copied == text and links == []
+    assert drawn(2) == [" ┆", " ● Running…"]
+    live.clear()
+    log.scroll(-10)
+    assert drawn(3) == ["line 47", "line 48", "line 49"]
+
+
 def test_the_activity_line_names_the_running_command_and_times_it(tmp_path, monkeypatch):
     app = ui.Interactive(session.create(tmp_path, interactive=True), tmp_path, pt_output=DummyOutput(),
                          console=Console(file=io.StringIO(), width=60))
@@ -220,18 +324,11 @@ def test_the_activity_line_names_the_running_command_and_times_it(tmp_path, monk
     lines = plain(app.activity()).split("\n")
     assert lines[0] == " ● Running…  1m 15s · esc to interrupt"
     assert lines[1] == " │  $ pytest -q tests · 8s"                                   # which command, for how long
-    assert lines[2] == " │  ↳ also look at the docs · at the next step"
-    wide = ui.Interactive(session.create(tmp_path, interactive=True), tmp_path, pt_output=DummyOutput(),
-                          console=Console(file=io.StringIO(), width=120))
-    wide.queued = ["also look at the docs"]
-    assert "↑ takes it back · ctrl-x ctrl-s sends now" in plain(wide.activity()).split("\n")[-1]
-    medium = ui.Interactive(session.create(tmp_path, interactive=True), tmp_path, pt_output=DummyOutput(),
-                            console=Console(file=io.StringIO(), width=100))
-    medium.queued = ["also look at the docs"]
-    medium_line = plain(medium.activity()).split("\n")[-1]
-    assert "↑ takes it back" in medium_line and "ctrl-x ctrl-s" not in medium_line
-    medium.c.width = 32
-    assert get_cwidth(plain(medium.activity()).split("\n")[-1]) <= 32
+    assert [line.rstrip() for line in lines[2:]] == [
+        "", " › also look at the docs", "   ⎿ Waiting for the next step · ctrl-x ctrl-s sends now"]
+    app.c.width = 100
+    assert plain(app.activity()).endswith("for the next step · ctrl-x ctrl-s sends now · ↑ takes it back")
+    app.c.width = 60
     app.renderer.tool = ("bash", {"command": "python3 " + "x" * 200})
     assert all(get_cwidth(line) <= 60 for line in plain(app.activity()).split("\n"))
     app.renderer.tool, app.renderer.title, app.queued = None, "Clarifying the task", []
@@ -281,7 +378,10 @@ def test_the_footer_gives_up_the_least_important_first_as_the_terminal_narrows()
         assert "Copied 120 characters" in plain(area._footer()) or columns == 20     # what was just said stays
         assert get_cwidth(plain(area._footer())) <= max(columns, 23)
     busy = plain(input_area(120, parts, busy=True)._footer())
-    assert "enter queues · ctrl-x ctrl-s sends now" in busy and "? for shortcuts" not in busy
+    assert "enter queues a message" in busy and "? for shortcuts" not in busy
+    area = input_area(120, parts, busy=True)
+    area.buffer.text = "a draft"                                # both keys act on it
+    assert "enter queues · ctrl-x ctrl-s sends now" in plain(area._footer())
 
 
 def test_the_command_menu_and_the_shortcuts_fit_a_narrow_terminal():
@@ -527,7 +627,8 @@ def test_the_chatgpt_link_stands_alone_on_its_lines_and_ssh_says_how_to_come_bac
     drv.send("\r")                                                # Continue with ChatGPT
     said(drv, "Sign-in failed")
     lines = drv.out.splitlines()
-    first = next(i for i, ln in enumerate(lines) if ln.startswith("https://auth.example"))
+    prefix = url.partition("?")[0] + "?"
+    first = next(i for i, ln in enumerate(lines) if ln.startswith(prefix))
     joined = "".join(lines[first:first + 5])
     assert url in joined                                           # the wrapped pieces join back into the link
     assert copied == [url] and "ssh -L 1455:127.0.0.1:1455" in " ".join(drv.out.split())
